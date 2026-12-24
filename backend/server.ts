@@ -12,6 +12,7 @@ import {
   DeleteTableCommand,
   DynamoDBClient,
   ListTablesCommand,
+  ScanCommand,
 } from "@aws-sdk/client-dynamodb";
 import {
   CreateFunctionCommand,
@@ -24,6 +25,8 @@ import {
   CreateBucketCommand,
   DeleteBucketCommand,
   ListBucketsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
   S3Client,
 } from "@aws-sdk/client-s3";
 import {
@@ -660,6 +663,68 @@ async function deleteResource(endpoint: string, body: ResourceBody) {
   await definition.remove(serviceClients[definition.client], body);
 }
 
+function dynamoValue(value: any): unknown {
+  if (!value || typeof value !== "object") return value;
+  if ("S" in value) return value.S;
+  if ("N" in value) return Number(value.N);
+  if ("B" in value) return "[Binary]";
+  if ("BOOL" in value) return value.BOOL;
+  if ("NULL" in value) return null;
+  if ("L" in value) return value.L.map(dynamoValue);
+  if ("M" in value) return Object.fromEntries(Object.entries(value.M).map(([key, item]) => [key, dynamoValue(item)]));
+  if ("SS" in value) return value.SS;
+  if ("NS" in value) return value.NS.map(Number);
+  if ("BS" in value) return value.BS.map(() => "[Binary]");
+  return value;
+}
+
+async function resourceDetail(endpoint: string, service: string, name: string) {
+  const serviceClients = await clients(endpoint);
+  if (service === "S3") {
+    const result = await serviceClients.S3.send(new ListObjectsV2Command({ Bucket: name, MaxKeys: 100 }));
+    const objects = await Promise.all((result.Contents || []).map(async (item) => {
+      const object: Record<string, unknown> = {
+        key: item.Key,
+        size: item.Size,
+        lastModified: item.LastModified?.toISOString() || "",
+        eTag: item.ETag,
+        storageClass: item.StorageClass,
+      };
+      if (typeof item.Key === "string" && typeof item.Size === "number" && item.Size <= 262144) {
+        try {
+          const data = await serviceClients.S3.send(new GetObjectCommand({ Bucket: name, Key: item.Key }));
+          const contentType = data.ContentType || "";
+          if (!contentType || /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded))/i.test(contentType) ||
+              /\.(txt|json|xml|csv|log|js|ts|html|css|ya?ml|md)$/i.test(item.Key)) {
+            object.preview = await data.Body?.transformToString();
+          }
+        } catch {
+          // Object metadata is still useful if emulator credentials cannot read the body.
+        }
+      }
+      return object;
+    }));
+    return { kind: "objects", count: objects.length, isTruncated: Boolean(result.IsTruncated), objects };
+  }
+  if (service === "DynamoDB") {
+    const items: unknown[] = [];
+    let exclusiveStartKey: Record<string, any> | undefined;
+    do {
+      const result = await serviceClients.DynamoDB.send(new ScanCommand({
+        TableName: name,
+        Limit: 100,
+        ExclusiveStartKey: exclusiveStartKey,
+      }));
+      for (const item of result.Items || []) {
+        items.push(Object.fromEntries(Object.entries(item).map(([key, value]) => [key, dynamoValue(value)])));
+      }
+      exclusiveStartKey = result.LastEvaluatedKey;
+    } while (exclusiveStartKey && Object.keys(exclusiveStartKey).length && items.length < 1000);
+    return { kind: "table", count: items.length, items };
+  }
+  throw new Error(`${service} resource data is not available yet.`);
+}
+
 async function jsonBody(request: IncomingMessage): Promise<ResourceBody> {
   let raw = "";
   for await (const chunk of request) raw += chunk;
@@ -690,6 +755,12 @@ async function handleApi(request: IncomingMessage, response: ServerResponse, url
     const endpoint = endpointFrom(url);
     if (request.method === "GET" && url.pathname === "/api/resources") {
       return sendJson(response, 200, await listResources(endpoint));
+    }
+    if (request.method === "GET" && url.pathname === "/api/resource-detail") {
+      const service = url.searchParams.get("service");
+      const name = url.searchParams.get("name");
+      if (!service || !name) throw new Error("Service and resource name are required.");
+      return sendJson(response, 200, await resourceDetail(endpoint, service, name));
     }
     if (request.method === "POST" && url.pathname === "/api/resources") {
       return sendJson(response, 201, { resource: await createResource(endpoint, await jsonBody(request)) });

@@ -2,6 +2,7 @@ const state = {
   view: "overview",
   service: null,
   resources: [],
+  selectedResourceId: null,
   endpoint: (() => {
     const stored = localStorage.getItem("emulator-endpoint");
     return !stored || stored === "http://127.0.0.1:4566" ? "https://127.0.0.1:9297" : stored;
@@ -129,6 +130,20 @@ function showError(message) {
   $(".page-content").prepend(error);
 }
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatDetailValue(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "object") return JSON.stringify(value, null, 2);
+  return String(value);
+}
+
 function resourceCards() {
   return Object.entries(serviceMeta).map(([service, meta]) => {
     const count = state.resources.filter((resource) => resource.service === service).length;
@@ -167,15 +182,34 @@ function renderOverview() {
 
 function renderResources() {
   const filtered = state.service ? state.resources.filter((resource) => resource.service === state.service) : state.resources;
-  const rows = filtered.map((resource) => `<tr><td>${resource.name}</td><td>${resource.service}</td><td>${resource.type}</td><td>${resource.created}</td><td><span class="status-tag">${resource.status}</span></td><td><button class="delete-button" data-delete="${resource.id}" title="Delete resource">×</button></td></tr>`).join("");
+  const rows = filtered.map((resource) => `<tr data-resource="${escapeHtml(resource.id)}" tabindex="0">
+    <td>${escapeHtml(resource.name)}</td>
+    <td>${escapeHtml(resource.service)}</td>
+    <td>${escapeHtml(resource.type)}</td>
+    <td>${escapeHtml(resource.created ? new Date(resource.created).toLocaleString() : "—")}</td>
+    <td><span class="status-tag">${escapeHtml(resource.status || resource.state || "Active")}</span></td>
+    <td><button class="delete-button" data-delete="${escapeHtml(resource.id)}" title="Delete resource" aria-label="Delete ${escapeHtml(resource.name)}">×</button></td>
+  </tr>`).join("");
   $("#view-container").innerHTML = `<section class="table-wrap">
-    <div class="table-toolbar"><input class="search-input" id="resource-search" placeholder="Search resources..." /><span class="section-meta">${state.service || "ALL SERVICES"}</span></div>
+    <div class="table-toolbar"><input class="search-input" id="resource-search" placeholder="Search resources..." /><span class="section-meta">${filtered.length} ${filtered.length === 1 ? "RESOURCE" : "RESOURCES"} · ${state.service || "ALL SERVICES"}</span></div>
     <table class="resource-table"><thead><tr><th>Name</th><th>Service</th><th>Type</th><th>Created</th><th>Status</th><th></th></tr></thead><tbody id="resource-rows">${rows}</tbody></table>
     ${rows ? "" : '<div class="empty-state"><strong>No resources found</strong>Create a resource to see it here.</div>'}
   </section>`;
   $("#resource-search").addEventListener("input", (event) => {
     const query = event.target.value.toLowerCase();
     document.querySelectorAll("#resource-rows tr").forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(query); });
+  });
+  document.querySelectorAll("#resource-rows tr").forEach((row) => {
+    const open = () => openResourceDetail(row.dataset.resource);
+    row.addEventListener("click", (event) => {
+      if (!event.target.closest("[data-delete]")) open();
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
   });
   document.querySelectorAll("[data-delete]").forEach((button) => button.addEventListener("click", async () => {
     const resource = state.resources.find((item) => item.id === button.dataset.delete);
@@ -195,6 +229,134 @@ function renderResources() {
 
 function renderActivity() {
   $("#view-container").innerHTML = `<div class="panel"><div class="section-heading"><h2>Activity log</h2><span class="section-meta">LOCAL SESSION</span></div><div class="activity-list">${activityRows() || '<div class="empty-state">No activity yet.</div>'}</div></div>`;
+}
+
+function openResourceDetail(resourceId) {
+  const resource = state.resources.find((item) => item.id === resourceId);
+  if (!resource) return;
+  state.selectedResourceId = resourceId;
+  const meta = serviceMeta[resource.service];
+  const excluded = new Set(["id", "service", "name", "type", "status", "created"]);
+  const details = Object.entries(resource)
+    .filter(([key, value]) => !excluded.has(key) && value !== undefined)
+    .map(([key, value]) => `<div class="detail-row"><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(formatDetailValue(value))}</dd></div>`)
+    .join("");
+  $("#resource-detail").innerHTML = `
+    <div class="detail-header">
+      <button class="detail-close" id="detail-close" aria-label="Close resource details">×</button>
+      <div class="detail-service">
+        <span class="service-badge ${escapeHtml(meta?.className || "badge-blue")}">${escapeHtml(meta?.badge || resource.service.slice(0, 3))}</span>
+        <span>${escapeHtml(resource.service)} · ${escapeHtml(resource.type)}</span>
+      </div>
+      <h2 id="detail-title">${escapeHtml(resource.name)}</h2>
+      <span class="status-tag">${escapeHtml(resource.status || resource.state || "Active")}</span>
+    </div>
+    <div class="detail-content">
+      <div class="detail-section">
+        <div class="detail-section-heading"><h3>Overview</h3><button class="copy-button" data-copy="${escapeHtml(resource.name)}">Copy name</button></div>
+        <dl class="detail-list">
+          <div class="detail-row"><dt>Resource ID</dt><dd>${escapeHtml(resource.id)}</dd></div>
+          <div class="detail-row"><dt>Service</dt><dd>${escapeHtml(resource.service)}</dd></div>
+          <div class="detail-row"><dt>Type</dt><dd>${escapeHtml(resource.type)}</dd></div>
+          <div class="detail-row"><dt>Created</dt><dd>${escapeHtml(resource.created ? new Date(resource.created).toLocaleString() : "Unknown")}</dd></div>
+        </dl>
+      </div>
+      ${details ? `<div class="detail-section"><div class="detail-section-heading"><h3>Resource data</h3></div><dl class="detail-list">${details}</dl></div>` : ""}
+      ${(resource.service === "S3" || resource.service === "DynamoDB") ? `
+        <div class="detail-section resource-content-section">
+          <div class="detail-section-heading">
+            <h3>${resource.service === "S3" ? "Objects" : "Table items"}</h3>
+            <button class="copy-button" id="detail-content-refresh">Refresh</button>
+          </div>
+          <div id="detail-resource-content" class="resource-content-loading">Loading ${resource.service === "S3" ? "objects" : "table items"}…</div>
+        </div>` : ""}
+    </div>
+    <div class="detail-footer">
+      <button class="secondary-button" id="detail-close-footer">Close</button>
+      <button class="danger-button" id="detail-delete" data-delete-resource="${escapeHtml(resource.id)}">Delete resource</button>
+    </div>`;
+  $("#detail-backdrop").classList.remove("hidden");
+  $("#detail-close").addEventListener("click", closeResourceDetail);
+  $("#detail-close-footer").addEventListener("click", closeResourceDetail);
+  $(".copy-button").addEventListener("click", async (event) => {
+    await navigator.clipboard?.writeText(event.currentTarget.dataset.copy);
+    event.currentTarget.textContent = "Copied";
+  });
+  if (resource.service === "S3" || resource.service === "DynamoDB") {
+    const loadContent = () => loadResourceContent(resource);
+    $("#detail-content-refresh")?.addEventListener("click", loadContent);
+    loadContent();
+  }
+  $("#detail-delete").addEventListener("click", async (event) => {
+    if (!window.confirm(`Delete ${resource.name}?`)) return;
+    event.currentTarget.disabled = true;
+    try {
+      const response = await fetch(apiUrl(), { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(resource) });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Could not delete the resource.");
+      closeResourceDetail();
+      await loadResources();
+    } catch (error) {
+      event.currentTarget.disabled = false;
+      showError(error.message);
+    }
+  });
+}
+
+function closeResourceDetail() {
+  state.selectedResourceId = null;
+  $("#detail-backdrop").classList.add("hidden");
+}
+
+function renderObjectList(payload) {
+  if (!payload.objects.length) {
+    return '<div class="content-empty">This bucket has no objects.</div>';
+  }
+  return `<div class="object-list">${payload.objects.map((object) => `
+    <article class="object-card">
+      <div class="object-card-heading">
+        <strong>${escapeHtml(object.key)}</strong>
+        <span>${typeof object.size === "number" ? escapeHtml(formatBytes(object.size)) : "—"}</span>
+      </div>
+      <div class="object-meta">${escapeHtml(object.lastModified ? new Date(object.lastModified).toLocaleString() : "Unknown date")} · ${escapeHtml(object.storageClass || "STANDARD")}</div>
+      ${object.preview !== undefined ? `<pre class="object-preview">${escapeHtml(object.preview)}</pre>` : ""}
+    </article>`).join("")}</div>${payload.isTruncated ? '<div class="content-empty">Showing the first 100 objects.</div>' : ""}`;
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderTableItems(payload) {
+  if (!payload.items.length) {
+    return '<div class="content-empty">This table has no items.</div>';
+  }
+  return `<div class="table-items">${payload.items.map((item, index) => `
+    <article class="table-item-card">
+      <div class="table-item-heading"><strong>Item ${index + 1}</strong></div>
+      <pre class="object-preview">${escapeHtml(JSON.stringify(item, null, 2))}</pre>
+    </article>`).join("")}</div>${payload.count >= 1000 ? '<div class="content-empty">Showing the first 1,000 items.</div>' : ""}`;
+}
+
+async function loadResourceContent(resource) {
+  const container = $("#detail-resource-content");
+  if (!container) return;
+  container.className = "resource-content-loading";
+  container.textContent = `Loading ${resource.service === "S3" ? "objects" : "table items"}…`;
+  try {
+    const query = `endpoint=${encodeURIComponent(state.endpoint)}&service=${encodeURIComponent(resource.service)}&name=${encodeURIComponent(resource.name)}`;
+    const response = await fetch(`/api/resource-detail?${query}`);
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Could not load resource data.");
+    container.className = "";
+    container.innerHTML = payload.kind === "objects" ? renderObjectList(payload) : renderTableItems(payload);
+  } catch (error) {
+    container.className = "content-error";
+    container.textContent = error.message;
+  }
 }
 
 function render() {
@@ -250,6 +412,10 @@ $("#modal-close").addEventListener("click", closeModal);
 $("#resource-service").addEventListener("change", toggleEc2Fields);
 $("#resource-service").addEventListener("change", renderServiceFields);
 $("#modal-backdrop").addEventListener("click", (event) => { if (event.target.id === "modal-backdrop") closeModal(); });
+$("#detail-backdrop").addEventListener("click", (event) => { if (event.target.id === "detail-backdrop") closeResourceDetail(); });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("#detail-backdrop").classList.contains("hidden")) closeResourceDetail();
+});
 $("#modal-create").addEventListener("click", async () => {
   const name = $("#resource-name").value.trim();
   const service = $("#resource-service").value;
