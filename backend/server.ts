@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Agent } from "node:https";
+import { request as httpsRequest } from "node:https";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import {
   CreateTableCommand,
@@ -16,6 +18,7 @@ import {
   DeleteFunctionCommand,
   LambdaClient,
   ListFunctionsCommand,
+  type Runtime,
 } from "@aws-sdk/client-lambda";
 import {
   CreateBucketCommand,
@@ -61,11 +64,106 @@ import {
   TerminateInstancesCommand,
   type _InstanceType,
 } from "@aws-sdk/client-ec2";
+import {
+  APIGatewayClient,
+  CreateRestApiCommand,
+  DeleteRestApiCommand,
+  GetRestApisCommand,
+} from "@aws-sdk/client-api-gateway";
+import {
+  CloudFormationClient,
+  CreateStackCommand,
+  DeleteStackCommand,
+  ListStacksCommand,
+} from "@aws-sdk/client-cloudformation";
+import {
+  CreateRoleCommand,
+  CreateUserCommand,
+  DeleteRoleCommand,
+  DeleteUserCommand,
+  IAMClient,
+  ListRolesCommand,
+  ListUsersCommand,
+} from "@aws-sdk/client-iam";
+import {
+  CreateKeyCommand,
+  KMSClient,
+  ListKeysCommand,
+  ScheduleKeyDeletionCommand,
+} from "@aws-sdk/client-kms";
+import {
+  CreateStreamCommand,
+  DeleteStreamCommand,
+  KinesisClient,
+  ListStreamsCommand,
+} from "@aws-sdk/client-kinesis";
+import {
+  CreateDeliveryStreamCommand,
+  DeleteDeliveryStreamCommand,
+  FirehoseClient,
+  ListDeliveryStreamsCommand,
+} from "@aws-sdk/client-firehose";
+import {
+  CreateRepositoryCommand,
+  DeleteRepositoryCommand,
+  DescribeRepositoriesCommand,
+  ECRClient,
+} from "@aws-sdk/client-ecr";
+import {
+  CreateClusterCommand,
+  DeleteClusterCommand,
+  ECSClient,
+  ListClustersCommand,
+} from "@aws-sdk/client-ecs";
+import {
+  CreateDBInstanceCommand,
+  DeleteDBInstanceCommand,
+  DescribeDBInstancesCommand,
+  RDSClient,
+} from "@aws-sdk/client-rds";
+import {
+  DeleteParameterCommand,
+  DescribeParametersCommand,
+  PutParameterCommand,
+  SSMClient,
+} from "@aws-sdk/client-ssm";
+import {
+  CreateStateMachineCommand,
+  DeleteStateMachineCommand,
+  ListStateMachinesCommand,
+  SFNClient,
+} from "@aws-sdk/client-sfn";
+import {
+  CreateHostedZoneCommand,
+  DeleteHostedZoneCommand,
+  ListHostedZonesCommand,
+  Route53Client,
+} from "@aws-sdk/client-route-53";
+import {
+  CloudWatchClient,
+  DeleteAlarmsCommand,
+  DescribeAlarmsCommand,
+  PutMetricAlarmCommand,
+} from "@aws-sdk/client-cloudwatch";
+import {
+  AthenaClient,
+  CreateWorkGroupCommand,
+  DeleteWorkGroupCommand,
+  ListWorkGroupsCommand,
+} from "@aws-sdk/client-athena";
+import {
+  CreateDatabaseCommand,
+  DeleteDatabaseCommand,
+  GetDatabasesCommand,
+  GlueClient,
+} from "@aws-sdk/client-glue";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const port = Number(process.env.PORT || 3000);
 const region = process.env.AWS_REGION || "us-west-2";
 const fallbackCredentials = { accessKeyId: "local", secretAccessKey: "local" };
+const emulatorRoot = join(homedir(), ".aws", "emulator");
+const healthTimeoutMs = 1000;
 
 type ResourceBody = {
   service?: string;
@@ -86,6 +184,7 @@ type ServiceDefinition = {
   label: string;
   type: string;
   client: string;
+  fields?: Array<{ id: string; label: string; type?: string; placeholder?: string; required?: boolean }>;
   create?: (client: any, body: ResourceBody) => Promise<unknown>;
   list?: (client: any) => Promise<ResourceValue[]>;
   remove?: (client: any, resource: ResourceBody) => Promise<unknown>;
@@ -125,6 +224,65 @@ async function emulatorOptions(endpoint: string): Promise<Record<string, unknown
   };
 }
 
+type EmulatorInstance = {
+  endpoint: string;
+  port: number;
+};
+
+function checkHealth(endpoint: string, ca?: Buffer): Promise<boolean> {
+  const parsed = new URL(endpoint);
+  const request = parsed.protocol === "https:" ? httpsRequest : httpRequest;
+  return new Promise((resolve) => {
+    const requestOptions = {
+      hostname: parsed.hostname,
+      port: parsed.port,
+      path: "/__admin/health",
+      method: "GET",
+      ...(ca ? { ca } : {}),
+    };
+    const healthRequest = request(requestOptions, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("end", () => resolve(response.statusCode === 200 && body.trim() === "ok"));
+    });
+    healthRequest.setTimeout(healthTimeoutMs, () => {
+      healthRequest.destroy();
+      resolve(false);
+    });
+    healthRequest.on("error", () => resolve(false));
+    healthRequest.end();
+  });
+}
+
+async function discoverEmulators(): Promise<EmulatorInstance[]> {
+  let entries;
+  try {
+    entries = await readdir(emulatorRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const candidates = entries
+    .filter((entry) => entry.isDirectory() && /^\d+$/.test(entry.name))
+    .map((entry) => ({ port: Number(entry.name), directory: join(emulatorRoot, entry.name) }))
+    .filter(({ port }) => port > 0 && port <= 65535);
+
+  const discovered = await Promise.all(candidates.map(async ({ port, directory }) => {
+    let ca: Buffer | undefined;
+    try {
+      ca = await readFile(join(directory, "ca.pem"));
+    } catch {
+      // An instance without a CA uses plain HTTP.
+    }
+    const endpoint = `${ca ? "https" : "http"}://127.0.0.1:${port}`;
+    return await checkHealth(endpoint, ca) ? { endpoint, port } : null;
+  }));
+
+  return discovered.filter((instance): instance is EmulatorInstance => instance !== null)
+    .sort((left, right) => left.port - right.port);
+}
+
 async function clients(endpoint: string): Promise<Record<string, any>> {
   const options = await emulatorOptions(endpoint);
   return {
@@ -137,7 +295,66 @@ async function clients(endpoint: string): Promise<Record<string, any>> {
     SecretsManager: new SecretsManagerClient(options),
     SNS: new SNSClient(options),
     EC2: new EC2Client(options),
+    APIGateway: new APIGatewayClient(options),
+    CloudFormation: new CloudFormationClient(options),
+    IAM: new IAMClient(options),
+    IAMRole: new IAMClient(options),
+    KMS: new KMSClient(options),
+    Kinesis: new KinesisClient(options),
+    Firehose: new FirehoseClient(options),
+    ECR: new ECRClient(options),
+    ECS: new ECSClient(options),
+    RDS: new RDSClient(options),
+    SSM: new SSMClient(options),
+    StepFunctions: new SFNClient(options),
+    Route53: new Route53Client(options),
+    CloudWatch: new CloudWatchClient(options),
+    Athena: new AthenaClient(options),
+    Glue: new GlueClient(options),
   };
+}
+
+function crc32(data: Buffer): number {
+  let checksum = 0xffffffff;
+  for (const byte of data) {
+    checksum ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      checksum = (checksum >>> 1) ^ (checksum & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (checksum ^ 0xffffffff) >>> 0;
+}
+
+function lambdaZip(sourceCode: string): Buffer {
+  const filename = Buffer.from("index.js");
+  const source = Buffer.from(sourceCode || "exports.handler = async () => ({ statusCode: 200, body: \"ok\" });");
+  const checksum = crc32(source);
+  const localHeader = Buffer.alloc(30);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt32LE(checksum, 14);
+  localHeader.writeUInt32LE(source.length, 18);
+  localHeader.writeUInt32LE(source.length, 22);
+  localHeader.writeUInt16LE(filename.length, 26);
+  const localFile = Buffer.concat([localHeader, filename, source]);
+
+  const centralHeader = Buffer.alloc(46);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE(20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt32LE(checksum, 16);
+  centralHeader.writeUInt32LE(source.length, 20);
+  centralHeader.writeUInt32LE(source.length, 24);
+  centralHeader.writeUInt16LE(filename.length, 28);
+  const centralDirectory = Buffer.concat([centralHeader, filename]);
+
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(1, 8);
+  endRecord.writeUInt16LE(1, 10);
+  endRecord.writeUInt32LE(centralDirectory.length, 12);
+  endRecord.writeUInt32LE(localFile.length, 16);
+  return Buffer.concat([localFile, centralDirectory, endRecord]);
 }
 
 const serviceCatalog: Record<string, ServiceDefinition> = {
@@ -185,6 +402,20 @@ const serviceCatalog: Record<string, ServiceDefinition> = {
   },
   Lambda: {
     label: "Lambda", type: "Function", client: "Lambda",
+    fields: [
+      { id: "runtime", label: "Runtime", placeholder: "nodejs22.x", required: true },
+      { id: "handler", label: "Handler", placeholder: "index.handler", required: true },
+      { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role", required: true },
+      { id: "sourceCode", label: "Source code", type: "textarea", placeholder: "exports.handler = async () => ({ statusCode: 200, body: \"ok\" });" },
+    ],
+    create: (client, body) => client.send(new CreateFunctionCommand({
+      FunctionName: body.name,
+      Runtime: (typeof body.runtime === "string" && body.runtime ? body.runtime : "nodejs22.x") as Runtime,
+      Handler: typeof body.handler === "string" && body.handler ? body.handler : "index.handler",
+      Role: typeof body.roleArn === "string" && body.roleArn ? body.roleArn : "arn:aws:iam::000000000000:role/local-role",
+      Code: { ZipFile: lambdaZip(typeof body.sourceCode === "string" ? body.sourceCode : "") },
+      Publish: true,
+    })),
     list: (client) => client.send(new ListFunctionsCommand({})).then((result) => (result.Functions || []).map((item) => ({ name: item.FunctionName, created: item.LastModified || "" }))),
     remove: (client, resource) => client.send(new DeleteFunctionCommand({ FunctionName: resource.name })),
   },
@@ -211,6 +442,155 @@ const serviceCatalog: Record<string, ServiceDefinition> = {
       InstanceIds: [typeof resource.instanceId === "string" ? resource.instanceId : resource.name as string],
     })),
   },
+  APIGateway: {
+    label: "API Gateway", type: "REST API", client: "APIGateway",
+    create: (client, body) => client.send(new CreateRestApiCommand({ name: body.name })),
+    list: (client) => client.send(new GetRestApisCommand({})).then((result) => (result.items || []).map((item) => ({ name: item.name, apiId: item.id, created: item.createdDate?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteRestApiCommand({ restApiId: typeof resource.apiId === "string" ? resource.apiId : resource.name })),
+  },
+  CloudFormation: {
+    label: "CloudFormation", type: "Stack", client: "CloudFormation",
+    fields: [{ id: "templateBody", label: "Template body", type: "textarea", placeholder: '{"Resources":{}}', required: true }],
+    create: (client, body) => client.send(new CreateStackCommand({ StackName: body.name, TemplateBody: body.templateBody as string })),
+    list: (client) => client.send(new ListStacksCommand({})).then((result) => (result.StackSummaries || []).map((item) => ({ name: item.StackName, stackId: item.StackId, state: item.StackStatus, created: item.CreationTime?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteStackCommand({ StackName: typeof resource.stackId === "string" ? resource.stackId : resource.name })),
+  },
+  IAM: {
+    label: "IAM", type: "User", client: "IAM",
+    create: (client, body) => client.send(new CreateUserCommand({ UserName: body.name })),
+    list: (client) => client.send(new ListUsersCommand({})).then((result) => (result.Users || []).map((item) => ({ name: item.UserName, userId: item.UserId, created: item.CreateDate?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteUserCommand({ UserName: resource.name })),
+  },
+  IAMRole: {
+    label: "IAM Roles", type: "Role", client: "IAMRole",
+    create: (client, body) => client.send(new CreateRoleCommand({
+      RoleName: body.name,
+      AssumeRolePolicyDocument: JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [{ Effect: "Allow", Principal: { Service: "firehose.amazonaws.com" }, Action: "sts:AssumeRole" }],
+      }),
+    })),
+    list: (client) => client.send(new ListRolesCommand({})).then((result) => (result.Roles || []).map((item) => ({ name: item.RoleName, roleArn: item.Arn, created: item.CreateDate?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteRoleCommand({ RoleName: resource.name })),
+  },
+  KMS: {
+    label: "Key Management", type: "Key", client: "KMS",
+    create: (client, body) => client.send(new CreateKeyCommand({ Description: body.name })),
+    list: (client) => client.send(new ListKeysCommand({})).then((result) => (result.Keys || []).map((item) => ({ name: item.KeyId, keyId: item.KeyId }))),
+    remove: (client, resource) => client.send(new ScheduleKeyDeletionCommand({ KeyId: typeof resource.keyId === "string" ? resource.keyId : resource.name, PendingWindowInDays: 7 })),
+  },
+  Kinesis: {
+    label: "Kinesis", type: "Stream", client: "Kinesis",
+    fields: [{ id: "shardCount", label: "Shard count", type: "number", placeholder: "1" }],
+    create: (client, body) => client.send(new CreateStreamCommand({ StreamName: body.name, ShardCount: Number(body.shardCount) || 1 })),
+    list: (client) => client.send(new ListStreamsCommand({})).then((result) => (result.StreamNames || []).map((name) => ({ name }))),
+    remove: (client, resource) => client.send(new DeleteStreamCommand({ StreamName: resource.name })),
+  },
+  Firehose: {
+    label: "Kinesis Firehose", type: "Delivery stream", client: "Firehose",
+    fields: [
+      { id: "bucketArn", label: "S3 bucket ARN", placeholder: "arn:aws:s3:::local-bucket" },
+      { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role" },
+      { id: "prefix", label: "Object prefix", placeholder: "events/" },
+    ],
+    create: (client, body) => client.send(new CreateDeliveryStreamCommand({
+      DeliveryStreamName: body.name,
+      DeliveryStreamType: "DirectPut",
+      ExtendedS3DestinationConfiguration: {
+        BucketARN: typeof body.bucketArn === "string" && body.bucketArn ? body.bucketArn : "arn:aws:s3:::local-bucket",
+        RoleARN: typeof body.roleArn === "string" && body.roleArn ? body.roleArn : "arn:aws:iam::000000000000:role/local-role",
+        Prefix: typeof body.prefix === "string" ? body.prefix : "",
+      },
+    })),
+    list: (client) => client.send(new ListDeliveryStreamsCommand({})).then((result) => (result.DeliveryStreamNames || []).map((name) => ({ name }))),
+    remove: (client, resource) => client.send(new DeleteDeliveryStreamCommand({ DeliveryStreamName: resource.name })),
+  },
+  ECR: {
+    label: "Elastic Container Registry", type: "Repository", client: "ECR",
+    create: (client, body) => client.send(new CreateRepositoryCommand({ repositoryName: body.name })),
+    list: (client) => client.send(new DescribeRepositoriesCommand({})).then((result) => (result.repositories || []).map((item) => ({ name: item.repositoryName, uri: item.repositoryUri, created: item.createdAt?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteRepositoryCommand({ repositoryName: resource.name, force: true })),
+  },
+  ECS: {
+    label: "Elastic Container Service", type: "Cluster", client: "ECS",
+    create: (client, body) => client.send(new CreateClusterCommand({ clusterName: body.name })),
+    list: (client) => client.send(new ListClustersCommand({})).then((result) => (result.clusterArns || []).map((arn) => ({ name: arn.split("/").pop(), arn }))),
+    remove: (client, resource) => client.send(new DeleteClusterCommand({ cluster: typeof resource.arn === "string" ? resource.arn : resource.name })),
+  },
+  RDS: {
+    label: "Relational Database", type: "DB instance", client: "RDS",
+    fields: [
+      { id: "engine", label: "Engine", placeholder: "postgres", required: true },
+      { id: "dbInstanceClass", label: "Instance class", placeholder: "db.t3.micro", required: true },
+      { id: "allocatedStorage", label: "Storage (GB)", type: "number", placeholder: "20", required: true },
+      { id: "masterUsername", label: "Master username", placeholder: "admin", required: true },
+      { id: "masterUserPassword", label: "Master password", type: "password", required: true },
+    ],
+    create: (client, body) => client.send(new CreateDBInstanceCommand({
+      DBInstanceIdentifier: body.name,
+      Engine: body.engine as string,
+      DBInstanceClass: body.dbInstanceClass as string,
+      AllocatedStorage: Number(body.allocatedStorage) || 20,
+      MasterUsername: body.masterUsername as string,
+      MasterUserPassword: body.masterUserPassword as string,
+    })),
+    list: (client) => client.send(new DescribeDBInstancesCommand({})).then((result) => (result.DBInstances || []).map((item) => ({ name: item.DBInstanceIdentifier, state: item.DBInstanceStatus, engine: item.Engine, created: item.InstanceCreateTime?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteDBInstanceCommand({ DBInstanceIdentifier: resource.name, SkipFinalSnapshot: true, DeleteAutomatedBackups: true })),
+  },
+  SSM: {
+    label: "Systems Manager", type: "Parameter", client: "SSM",
+    fields: [{ id: "value", label: "Value", type: "textarea", required: true }],
+    create: (client, body) => client.send(new PutParameterCommand({ Name: body.name, Value: body.value as string, Type: "String" })),
+    list: (client) => client.send(new DescribeParametersCommand({})).then((result) => (result.Parameters || []).map((item) => ({ name: item.Name, parameterType: item.Type, created: item.LastModifiedDate?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteParameterCommand({ Name: resource.name })),
+  },
+  StepFunctions: {
+    label: "Step Functions", type: "State machine", client: "StepFunctions",
+    fields: [
+      { id: "definition", label: "Definition", type: "textarea", placeholder: '{"StartAt":"Pass","States":{"Pass":{"Type":"Pass","End":true}}}', required: true },
+      { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role", required: true },
+    ],
+    create: (client, body) => client.send(new CreateStateMachineCommand({ name: body.name, definition: body.definition as string, roleArn: body.roleArn as string })),
+    list: (client) => client.send(new ListStateMachinesCommand({})).then((result) => (result.stateMachines || []).map((item) => ({ name: item.name, stateMachineArn: item.stateMachineArn, type: item.type, created: item.creationDate?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteStateMachineCommand({ stateMachineArn: typeof resource.stateMachineArn === "string" ? resource.stateMachineArn : resource.name })),
+  },
+  Route53: {
+    label: "Route 53", type: "Hosted zone", client: "Route53",
+    create: (client, body) => client.send(new CreateHostedZoneCommand({ Name: body.name, CallerReference: `${Date.now()}-${body.name}` })),
+    list: (client) => client.send(new ListHostedZonesCommand({})).then((result) => (result.HostedZones || []).map((item) => ({ name: item.Name?.replace(/\.$/, ""), hostedZoneId: item.Id, privateZone: item.Config?.PrivateZone ? "private" : "public" }))),
+    remove: (client, resource) => client.send(new DeleteHostedZoneCommand({ Id: typeof resource.hostedZoneId === "string" ? resource.hostedZoneId : resource.name })),
+  },
+  CloudWatch: {
+    label: "CloudWatch", type: "Alarm", client: "CloudWatch",
+    fields: [
+      { id: "metricName", label: "Metric name", placeholder: "LocalMetric", required: true },
+      { id: "namespace", label: "Namespace", placeholder: "AWS/Local", required: true },
+    ],
+    create: (client, body) => client.send(new PutMetricAlarmCommand({
+      AlarmName: body.name,
+      MetricName: body.metricName as string,
+      Namespace: body.namespace as string,
+      ComparisonOperator: "GreaterThanThreshold",
+      EvaluationPeriods: 1,
+      Period: 60,
+      Statistic: "Average",
+      Threshold: 1,
+    })),
+    list: (client) => client.send(new DescribeAlarmsCommand({})).then((result) => (result.MetricAlarms || []).map((item) => ({ name: item.AlarmName, state: item.StateValue, metricName: item.MetricName, created: item.AlarmConfigurationUpdatedTimestamp?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteAlarmsCommand({ AlarmNames: [resource.name as string] })),
+  },
+  Athena: {
+    label: "Athena", type: "Workgroup", client: "Athena",
+    create: (client, body) => client.send(new CreateWorkGroupCommand({ Name: body.name })),
+    list: (client) => client.send(new ListWorkGroupsCommand({})).then((result) => (result.WorkGroups || []).map((item) => ({ name: item.Name, state: item.State, created: item.CreationTime?.toISOString() || "" }))),
+    remove: (client, resource) => client.send(new DeleteWorkGroupCommand({ WorkGroup: resource.name })),
+  },
+  Glue: {
+    label: "Glue", type: "Database", client: "Glue",
+    create: (client, body) => client.send(new CreateDatabaseCommand({ DatabaseInput: { Name: body.name } })),
+    list: (client) => client.send(new GetDatabasesCommand({})).then((result) => (result.DatabaseList || []).map((item) => ({ name: item.Name, description: item.Description || "" }))),
+    remove: (client, resource) => client.send(new DeleteDatabaseCommand({ Name: resource.name })),
+  },
 };
 
 function normalizedResources(service: string, values: ResourceValue[]) {
@@ -218,13 +598,30 @@ function normalizedResources(service: string, values: ResourceValue[]) {
   return values.map((item) => ({ id: `${service}-${item.name}`, service, name: item.name, type: definition.type, created: item.created || "", status: "Active", ...item }));
 }
 
-async function listResources(endpoint: string) {
+type ResourceListResult = {
+  resources: ResourceValue[];
+  errors: Array<{ service: string; message: string }>;
+};
+
+async function listResources(endpoint: string): Promise<ResourceListResult> {
   const serviceClients = await clients(endpoint);
   const entries = await Promise.all(Object.entries(serviceCatalog).map(async ([service, definition]) => {
-    if (!definition.list) return [];
-    return normalizedResources(service, await definition.list(serviceClients[definition.client]));
+    if (!definition.list) return { service, values: [], error: null };
+    try {
+      return { service, values: normalizedResources(service, await definition.list(serviceClients[definition.client])), error: null };
+    } catch (error) {
+      return {
+        service,
+        values: [],
+        error: error instanceof Error ? error.message : "The service could not be listed.",
+      };
+    }
   }));
-  return entries.flat();
+  return {
+    resources: entries.flatMap((entry) => entry.values),
+    errors: entries.filter((entry): entry is typeof entry & { error: string } => Boolean(entry.error))
+      .map(({ service, error }) => ({ service, message: error })),
+  };
 }
 
 async function createResource(endpoint: string, body: ResourceBody) {
@@ -233,10 +630,26 @@ async function createResource(endpoint: string, body: ResourceBody) {
   if (body.service === "EC2" && (typeof body.imageId !== "string" || !/^ami-[0-9a-f]+$/i.test(body.imageId))) {
     throw new Error("EC2 requires a valid AMI ID such as ami-12345678.");
   }
+  if (body.service === "Lambda" && typeof body.runtime === "string" && !body.runtime.trim()) {
+    throw new Error("Lambda requires a runtime such as nodejs22.x.");
+  }
   const definition = serviceCatalog[body.service];
   if (!definition?.create) throw new Error(`${body.service} creation is not available in the console form yet.`);
-  await definition.create(serviceClients[definition.client], body);
-  return (await listResources(endpoint)).find((resource) => resource.service === body.service && resource.name === body.name);
+  console.info(JSON.stringify({ event: "resource.create.started", endpoint, service: body.service, name: body.name }));
+  try {
+    await definition.create(serviceClients[definition.client], body);
+    console.info(JSON.stringify({ event: "resource.create.completed", endpoint, service: body.service, name: body.name }));
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: "resource.create.failed",
+      endpoint,
+      service: body.service,
+      name: body.name,
+      error: error instanceof Error ? error.message : "The resource could not be created.",
+    }));
+    throw error;
+  }
+  return (await listResources(endpoint)).resources.find((resource) => resource.service === body.service && resource.name === body.name);
 }
 
 async function deleteResource(endpoint: string, body: ResourceBody) {
@@ -261,11 +674,22 @@ function sendJson(response: ServerResponse, status: number, payload: unknown): v
 async function handleApi(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   try {
     if (request.method === "GET" && url.pathname === "/api/services") {
-      return sendJson(response, 200, { services: Object.entries(serviceCatalog).map(([id, definition]) => ({ id, label: definition.label, type: definition.type, canCreate: Boolean(definition.create) })) });
+      return sendJson(response, 200, {
+        services: Object.entries(serviceCatalog).map(([id, definition]) => ({
+          id,
+          label: definition.label,
+          type: definition.type,
+          canCreate: Boolean(definition.create),
+          fields: definition.fields || [],
+        })),
+      });
+    }
+    if (request.method === "GET" && url.pathname === "/api/emulators") {
+      return sendJson(response, 200, { emulators: await discoverEmulators() });
     }
     const endpoint = endpointFrom(url);
     if (request.method === "GET" && url.pathname === "/api/resources") {
-      return sendJson(response, 200, { resources: await listResources(endpoint) });
+      return sendJson(response, 200, await listResources(endpoint));
     }
     if (request.method === "POST" && url.pathname === "/api/resources") {
       return sendJson(response, 201, { resource: await createResource(endpoint, await jsonBody(request)) });

@@ -8,6 +8,28 @@ the emulator's normal AWS-compatible endpoint.
 > **Important:** AWS Emulator and this console are for local development and
 > testing. Do not use them for production workloads or security testing.
 
+## Release notes
+
+### Unreleased — Expanded AWS resource management
+
+- Added automatic discovery of running AWS Emulator instances from
+  `~/.aws/emulator/<port>/` using the local health endpoint.
+- Expanded the console catalog from the original services to a broader set of
+  AWS resources: API Gateway, CloudFormation, IAM users and roles, KMS,
+  Kinesis, Firehose, ECR, ECS, RDS, Systems Manager, Step Functions, Route 53,
+  CloudWatch, Athena and Glue.
+- Added create, list and delete forms for the supported resource types, with
+  service-specific fields.
+- Added Lambda creation with runtime, handler, role ARN and inline source code.
+  The console packages the source into a ZIP deployment automatically.
+- Added Firehose creation for `DirectPut` streams backed by an S3 destination.
+  The destination bucket and IAM role must exist in the emulator first.
+- Added structured backend logs for resource creation. Logs include the
+  emulator endpoint, service, resource name and result without logging secret
+  values.
+- Resource inventory now tolerates unsupported operations from an emulator
+  build and keeps displaying resources from the services that respond.
+
 ## How it works
 
 AWS Emulator does not expose a separate console API. It exposes the AWS APIs
@@ -68,6 +90,11 @@ npm start
 
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
 
+On startup, the console scans `~/.aws/emulator/<port>/` and checks each
+instance's `__admin/health` endpoint. If the endpoint is still the default,
+the first running emulator found is selected automatically. A manually
+configured endpoint is preserved.
+
 If the emulator uses another port, select **Configure endpoint** in the
 console and enter its complete HTTPS URL, for example:
 
@@ -92,11 +119,26 @@ The current UI supports real create, list, and delete calls for:
 | Amazon CloudWatch Logs | Log group | Creates a log group with the entered name |
 | AWS Secrets Manager | Secret | Creates a secret with an optional value |
 | Amazon EC2 | Instance | Runs one instance with the entered AMI ID and instance type; the AMI must be a valid `ami-...` identifier |
+| API Gateway | REST API | Creates and manages REST APIs |
+| CloudFormation | Stack | Creates stacks from a template body |
+| IAM | User | Creates and manages local IAM users |
+| IAM Roles | Role | Creates and manages roles usable by local services |
+| KMS | Key | Creates keys and schedules local deletion |
+| Kinesis | Stream | Creates and manages data streams |
+| Kinesis Firehose | Delivery stream | Creates, lists and deletes DirectPut streams with an S3 destination |
+| ECR | Repository | Creates and manages repositories |
+| ECS | Cluster | Creates and manages clusters |
+| RDS | DB instance | Creates and manages database instances |
+| Systems Manager | Parameter | Creates and manages string parameters |
+| Step Functions | State machine | Creates and manages state machines |
+| Route 53 | Hosted zone | Creates and manages hosted zones |
+| CloudWatch | Alarm | Creates and manages metric alarms |
+| Athena | Workgroup | Creates and manages workgroups |
+| Glue | Database | Creates and manages Glue databases |
 
-Lambda functions can currently be listed and deleted. Creating a Lambda
-function needs additional information that is not represented by the basic
-form, including deployment code, runtime, handler, and execution role. The
-console reports that requirement instead of creating a local placeholder.
+Lambda functions can be created with runtime, handler, role ARN and source
+code. The console packages the source as a small ZIP deployment automatically.
+If source code is omitted, it creates a minimal handler that returns `ok`.
 
 ### EC2 AMI requirement
 
@@ -114,7 +156,9 @@ API.
 
 All create actions are sent to the emulator. The browser does not treat
 localStorage as the resource database. Refreshing the page lists the resources
-that actually exist in the emulator.
+that actually exist in the emulator. If a service operation is unavailable in
+the emulator build, the console keeps the other services visible and reports
+the affected service in the page.
 
 ## AWS SDK compatibility
 
@@ -150,6 +194,65 @@ console, and resources created by the console can be used by SDK code.
 For example, after configuring the environment above, an SDK call such as
 `s3.createBucket(...)` and the console's **Create resource** action operate on
 the same emulator state.
+
+## Verify resources from your own solution
+
+The console does not keep a separate resource database. Every create action is
+sent to the configured AWS Emulator endpoint, so your application can verify
+the resource through the normal AWS API using the same endpoint and local
+credentials.
+
+Configure the environment once in the shell where your application or AWS CLI
+will run:
+
+```bash
+export AWS_ENDPOINT_URL=https://127.0.0.1:9297
+export AWS_SHARED_CREDENTIALS_FILE="$HOME/.aws/emulator/9297/emulator_credentials"
+export AWS_CONFIG_FILE="$HOME/.aws/emulator/9297/config"
+export AWS_CA_BUNDLE="$HOME/.aws/emulator/9297/ca.pem"
+export AWS_REGION=us-east-1
+export AWS_DEFAULT_REGION=us-east-1
+```
+
+Then use each service's native read operation. For example:
+
+```bash
+# Storage and databases
+aws s3api list-buckets --endpoint-url "$AWS_ENDPOINT_URL"
+aws dynamodb list-tables --endpoint-url "$AWS_ENDPOINT_URL"
+
+# Compute and functions
+aws ec2 describe-instances --endpoint-url "$AWS_ENDPOINT_URL"
+aws lambda list-functions --endpoint-url "$AWS_ENDPOINT_URL"
+
+# Messaging and streaming
+aws sqs list-queues --endpoint-url "$AWS_ENDPOINT_URL"
+aws sns list-topics --endpoint-url "$AWS_ENDPOINT_URL"
+aws kinesis list-streams --endpoint-url "$AWS_ENDPOINT_URL"
+aws firehose list-delivery-streams --endpoint-url "$AWS_ENDPOINT_URL"
+
+# Containers and orchestration
+aws ecr describe-repositories --endpoint-url "$AWS_ENDPOINT_URL"
+aws ecs list-clusters --endpoint-url "$AWS_ENDPOINT_URL"
+aws stepfunctions list-state-machines --endpoint-url "$AWS_ENDPOINT_URL"
+
+# Configuration and identity
+aws iam list-users --endpoint-url "$AWS_ENDPOINT_URL"
+aws iam list-roles --endpoint-url "$AWS_ENDPOINT_URL"
+aws ssm describe-parameters --endpoint-url "$AWS_ENDPOINT_URL"
+aws cloudformation list-stacks --endpoint-url "$AWS_ENDPOINT_URL"
+```
+
+For a specific resource, prefer its service-specific describe operation. For
+example, use `aws lambda get-function --function-name my-function`, `aws
+ecr describe-repositories --repository-names my-repository`, or `aws
+cloudformation describe-stacks --stack-name my-stack`, always keeping the
+same `--endpoint-url` and region.
+
+The same rule applies to SDK code: configure the client with the emulator
+endpoint, the emulator credentials, the emulator CA certificate and the same
+region used by the console. A successful response from the SDK is the source
+of truth that the resource exists in the emulated environment.
 
 ## Emulator scope versus console scope
 

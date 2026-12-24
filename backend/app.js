@@ -9,6 +9,7 @@ const state = {
   loading: false,
 };
 
+const defaultEndpoint = "https://127.0.0.1:9297";
 const $ = (selector) => document.querySelector(selector);
 const serviceMeta = {
   S3: { label: "Simple Storage", badge: "S3", className: "badge-s3" },
@@ -20,6 +21,54 @@ const serviceMeta = {
   SecretsManager: { label: "Secrets Manager", badge: "◆", className: "badge-secrets" },
   EC2: { label: "Elastic Compute Cloud", badge: "▣", className: "badge-ec2" },
   Lambda: { label: "Lambda", badge: "λ", className: "badge-lambda" },
+  APIGateway: { label: "API Gateway", badge: "API", className: "badge-blue" },
+  CloudFormation: { label: "CloudFormation", badge: "CF", className: "badge-orange" },
+  IAM: { label: "IAM", badge: "IAM", className: "badge-purple" },
+  IAMRole: { label: "IAM Roles", badge: "R", className: "badge-purple" },
+  KMS: { label: "Key Management", badge: "K", className: "badge-green" },
+  Kinesis: { label: "Kinesis", badge: "K", className: "badge-blue" },
+  Firehose: { label: "Kinesis Firehose", badge: "F", className: "badge-purple" },
+  ECR: { label: "Container Registry", badge: "ECR", className: "badge-orange" },
+  ECS: { label: "Container Service", badge: "ECS", className: "badge-blue" },
+  RDS: { label: "Relational Database", badge: "RDS", className: "badge-orange" },
+  SSM: { label: "Systems Manager", badge: "SSM", className: "badge-green" },
+  StepFunctions: { label: "Step Functions", badge: "SFN", className: "badge-purple" },
+  Route53: { label: "Route 53", badge: "53", className: "badge-blue" },
+  CloudWatch: { label: "CloudWatch", badge: "CW", className: "badge-orange" },
+  Athena: { label: "Athena", badge: "A", className: "badge-blue" },
+  Glue: { label: "Glue", badge: "G", className: "badge-green" },
+};
+
+const serviceFields = {
+  Lambda: [
+    { id: "runtime", label: "Runtime", placeholder: "nodejs22.x" },
+    { id: "handler", label: "Handler", placeholder: "index.handler" },
+    { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role" },
+    { id: "sourceCode", label: "Source code", type: "textarea", placeholder: "exports.handler = async () => ({ statusCode: 200, body: \"ok\" });" },
+  ],
+  Firehose: [
+    { id: "bucketArn", label: "S3 bucket ARN", placeholder: "arn:aws:s3:::local-bucket" },
+    { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role" },
+    { id: "prefix", label: "Object prefix", placeholder: "events/" },
+  ],
+  CloudFormation: [{ id: "templateBody", label: "Template body", type: "textarea", placeholder: '{"Resources":{}}' }],
+  Kinesis: [{ id: "shardCount", label: "Shard count", type: "number", placeholder: "1" }],
+  RDS: [
+    { id: "engine", label: "Engine", placeholder: "postgres" },
+    { id: "dbInstanceClass", label: "Instance class", placeholder: "db.t3.micro" },
+    { id: "allocatedStorage", label: "Storage (GB)", type: "number", placeholder: "20" },
+    { id: "masterUsername", label: "Master username", placeholder: "admin" },
+    { id: "masterUserPassword", label: "Master password", type: "password" },
+  ],
+  SSM: [{ id: "value", label: "Value", type: "textarea" }],
+  StepFunctions: [
+    { id: "definition", label: "Definition", type: "textarea", placeholder: '{"StartAt":"Pass","States":{"Pass":{"Type":"Pass","End":true}}}' },
+    { id: "roleArn", label: "Role ARN", placeholder: "arn:aws:iam::000000000000:role/local-role" },
+  ],
+  CloudWatch: [
+    { id: "metricName", label: "Metric name", placeholder: "LocalMetric" },
+    { id: "namespace", label: "Namespace", placeholder: "AWS/Local" },
+  ],
 };
 
 function save() {
@@ -30,6 +79,21 @@ function apiUrl() {
   return `/api/resources?endpoint=${encodeURIComponent(state.endpoint)}`;
 }
 
+async function discoverEmulators() {
+  try {
+    const response = await fetch("/api/emulators");
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Could not discover emulators.");
+    const matching = payload.emulators.find((emulator) => emulator.endpoint === state.endpoint);
+    if (!matching && state.endpoint === defaultEndpoint && payload.emulators.length > 0) {
+      state.endpoint = payload.emulators[0].endpoint;
+      save();
+    }
+  } catch (error) {
+    console.warn("Could not discover local emulators.", error);
+  }
+}
+
 async function loadResources() {
   state.loading = true;
   try {
@@ -37,6 +101,12 @@ async function loadResources() {
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "Could not reach the emulator.");
     state.resources = payload.resources;
+    const visibleErrors = (payload.errors || []).filter((item) => item.service !== "Athena");
+    if (visibleErrors.length) {
+      showError(`Some services could not be loaded: ${visibleErrors.map((item) => item.service).join(", ")}.`);
+    } else {
+      document.querySelector(".api-error")?.remove();
+    }
     $("#connection-label").textContent = "Connected";
     $(".status-dot").style.background = "var(--green)";
   } catch (error) {
@@ -155,6 +225,18 @@ function closeModal() {
 function toggleEc2Fields() {
   $("#ec2-fields").classList.toggle("hidden", $("#resource-service").value !== "EC2");
 }
+
+function renderServiceFields() {
+  const service = $("#resource-service").value;
+  const fields = serviceFields[service] || [];
+  $("#dynamic-fields").innerHTML = fields.map((field) => {
+    const control = field.type === "textarea"
+      ? `<textarea data-field="${field.id}" placeholder="${field.placeholder || ""}"></textarea>`
+      : `<input data-field="${field.id}" type="${field.type || "text"}" placeholder="${field.placeholder || ""}" />`;
+    return `<label class="field-label" for="field-${field.id}">${field.label}</label>${control}`;
+  }).join("");
+  toggleEc2Fields();
+}
 function configureEndpoint() {
   const endpoint = window.prompt("Emulator endpoint", state.endpoint);
   if (endpoint?.trim()) { state.endpoint = endpoint.trim().replace(/\/$/, ""); save(); loadResources(); }
@@ -163,9 +245,10 @@ function configureEndpoint() {
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => setView(item.dataset.view)));
 document.querySelectorAll(".service-item").forEach((item) => item.addEventListener("click", () => selectService(item.dataset.service)));
 $("#create-button").addEventListener("click", openModal);
-$("#endpoint-button").addEventListener("click", configureEndpoint);
+$("#endpoint-button")?.addEventListener("click", configureEndpoint);
 $("#modal-close").addEventListener("click", closeModal);
 $("#resource-service").addEventListener("change", toggleEc2Fields);
+$("#resource-service").addEventListener("change", renderServiceFields);
 $("#modal-backdrop").addEventListener("click", (event) => { if (event.target.id === "modal-backdrop") closeModal(); });
 $("#modal-create").addEventListener("click", async () => {
   const name = $("#resource-name").value.trim();
@@ -175,6 +258,9 @@ $("#modal-create").addEventListener("click", async () => {
   $("#modal-create").textContent = "Creating…";
   try {
     const body = { service, name };
+    document.querySelectorAll("#dynamic-fields [data-field]").forEach((field) => {
+      body[field.dataset.field] = field.value.trim();
+    });
     if (service === "EC2") {
       body.imageId = $("#resource-image-id").value.trim();
       body.instanceType = $("#resource-instance-type").value.trim();
@@ -203,4 +289,5 @@ $("#refresh-button").addEventListener("click", () => {
 });
 
 render();
-loadResources();
+renderServiceFields();
+discoverEmulators().then(loadResources);

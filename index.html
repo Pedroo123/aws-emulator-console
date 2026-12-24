@@ -35,6 +35,22 @@
           <button class="service-item" data-service="SecretsManager"><span class="service-icon secrets">◆</span>Secrets Manager</button>
           <button class="service-item" data-service="EC2"><span class="service-icon ec2">▣</span>EC2</button>
           <button class="service-item" data-service="Lambda"><span class="service-icon lambda">λ</span>Lambda</button>
+          <button class="service-item" data-service="APIGateway"><span class="service-icon apigateway">API</span>API Gateway</button>
+          <button class="service-item" data-service="CloudFormation"><span class="service-icon cloudformation">CF</span>CloudFormation</button>
+          <button class="service-item" data-service="IAM"><span class="service-icon iam">IAM</span>IAM</button>
+          <button class="service-item" data-service="IAMRole"><span class="service-icon iam">R</span>IAM Roles</button>
+          <button class="service-item" data-service="KMS"><span class="service-icon kms">K</span>Key Management</button>
+          <button class="service-item" data-service="Kinesis"><span class="service-icon kinesis">K</span>Kinesis</button>
+          <button class="service-item" data-service="Firehose"><span class="service-icon firehose">F</span>Firehose</button>
+          <button class="service-item" data-service="ECR"><span class="service-icon ecr">ECR</span>Container Registry</button>
+          <button class="service-item" data-service="ECS"><span class="service-icon ecs">ECS</span>Container Service</button>
+          <button class="service-item" data-service="RDS"><span class="service-icon rds">RDS</span>Relational Database</button>
+          <button class="service-item" data-service="SSM"><span class="service-icon ssm">SSM</span>Systems Manager</button>
+          <button class="service-item" data-service="StepFunctions"><span class="service-icon stepfunctions">SFN</span>Step Functions</button>
+          <button class="service-item" data-service="Route53"><span class="service-icon route53">53</span>Route 53</button>
+          <button class="service-item" data-service="CloudWatch"><span class="service-icon cloudwatch">CW</span>CloudWatch</button>
+          <button class="service-item" data-service="Athena"><span class="service-icon athena">A</span>Athena</button>
+          <button class="service-item" data-service="Glue"><span class="service-icon glue">G</span>Glue</button>
         </nav>
 
         <div class="sidebar-footer">
@@ -48,7 +64,6 @@
           <div class="topbar-actions">
             <div class="connection-pill"><span class="status-dot"></span><span id="connection-label">Connected</span></div>
             <button class="icon-button" id="refresh-button" title="Refresh resources">↻</button>
-            <button class="help-button">?</button>
           </div>
         </header>
 
@@ -68,7 +83,6 @@
               <span class="card-label">EMULATOR ENDPOINT</span>
               <strong id="endpoint-value">https://127.0.0.1:9297</strong>
             </div>
-            <button class="secondary-button" id="endpoint-button">Configure endpoint</button>
           </section>
 
           <div id="view-container"></div>
@@ -93,9 +107,26 @@
           <option>SecretsManager</option>
           <option>EC2</option>
           <option>Lambda</option>
+          <option>APIGateway</option>
+          <option>CloudFormation</option>
+          <option>IAM</option>
+          <option>IAMRole</option>
+          <option>KMS</option>
+          <option>Kinesis</option>
+          <option>Firehose</option>
+          <option>ECR</option>
+          <option>ECS</option>
+          <option>RDS</option>
+          <option>SSM</option>
+          <option>StepFunctions</option>
+          <option>Route53</option>
+          <option>CloudWatch</option>
+          <option>Athena</option>
+          <option>Glue</option>
         </select>
         <label class="field-label" for="resource-name">Resource name</label>
         <input id="resource-name" type="text" placeholder="my-local-resource" />
+        <div id="dynamic-fields"></div>
         <div class="ec2-fields hidden" id="ec2-fields">
           <label class="field-label" for="resource-image-id">AMI ID</label>
           <input id="resource-image-id" type="text" placeholder="ami-12345678" />
