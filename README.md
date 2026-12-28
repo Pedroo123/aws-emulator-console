@@ -1,9 +1,28 @@
 # AWS Emulator Console
 
-Local web console for managing resources in
-[AWS Emulator](https://github.com/aws/aws-emulator) without writing AWS CLI
-commands. The console sends requests through AWS SDK for JavaScript clients to
-the emulator's normal AWS-compatible endpoint.
+**A local web UI for AWS Emulator: create, browse and delete AWS resources on
+your machine, without writing AWS CLI commands.**
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![AWS SDK for JavaScript v3](https://img.shields.io/badge/AWS_SDK_for_JavaScript-v3-FF9900)
+
+![AWS Emulator Console overview showing resource counts per AWS service](docs/screenshot.png)
+
+- 🧰 **One console, many services:** S3, DynamoDB, Lambda, SQS, SNS, EC2, IAM,
+  CloudFormation and [more](#what-this-console-can-create)
+- 🔎 **Look inside your data:** browse S3 objects and DynamoDB table items
+- ⚡ **Quick start:** `npm install && npm start`, with automatic discovery of
+  running emulator instances
+- 🔁 **Works with your code:** resources are shared with the AWS CLI and SDKs
+  pointed at the same [AWS Emulator](https://github.com/aws/aws-emulator)
+  endpoint
+
+The console sends requests through AWS SDK for JavaScript clients to the
+emulator's normal AWS-compatible endpoint. This is an independent project, not
+an official AWS product.
+
+⭐ **If this saves you some CLI typing, a star helps other developers find it.**
 
 > **Important:** AWS Emulator and this console are for local development and
 > testing. Do not use them for production workloads or security testing.
@@ -45,7 +64,7 @@ same way as an SDK configured according to the official documentation.
 
 ## Prerequisites
 
-- Node.js 18 or newer
+- Node.js 20 or newer
 - npm
 - AWS Emulator installed and running
 
@@ -331,3 +350,9 @@ current service coverage and release-specific behavior.
 | `styles.css` | Console styling |
 | `backend/app.js` | Browser state, views, and API calls |
 | `backend/server.ts` | AWS SDK adapter and static file server |
+
+## Keywords
+
+AWS Emulator web console · AWS Emulator GUI · local AWS dashboard · local
+cloud development · offline AWS testing · S3 browser · DynamoDB viewer · SQS ·
+SNS · Lambda · AWS SDK for JavaScript v3 · TypeScript · developer tools

@@ -10,6 +10,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import {
   CreateTableCommand,
   DeleteTableCommand,
+  DescribeTableCommand,
   DynamoDBClient,
   ListTablesCommand,
   ScanCommand,
@@ -27,6 +28,7 @@ import {
   ListBucketsCommand,
   GetObjectCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import {
@@ -360,16 +362,47 @@ function lambdaZip(sourceCode: string): Buffer {
   return Buffer.concat([localFile, centralDirectory, endRecord]);
 }
 
+async function waitForDynamoTableActive(client: any, tableName: string): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const result = await client.send(new DescribeTableCommand({ TableName: tableName }));
+      if (result.Table?.TableStatus === "ACTIVE") return;
+    } catch (error) {
+      const errorName = error && typeof error === "object" && "name" in error ? error.name : undefined;
+      if (errorName !== "ResourceNotFoundException") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`DynamoDB table ${tableName} did not become active in time.`);
+}
+
 const serviceCatalog: Record<string, ServiceDefinition> = {
   S3: {
     label: "Simple Storage", type: "Bucket", client: "S3",
-    create: (client, body) => client.send(new CreateBucketCommand({ Bucket: body.name })),
+    create: async (client, body) => {
+      await client.send(new CreateBucketCommand({ Bucket: body.name }));
+      return client.send(new PutObjectCommand({
+        Bucket: body.name,
+        Key: "placeholder.txt",
+        Body: `Placeholder object for ${body.name}`,
+        ContentType: "text/plain",
+      }));
+    },
     list: (client) => client.send(new ListBucketsCommand({})).then((result) => (result.Buckets || []).map((item) => ({ name: item.Name, created: item.CreationDate?.toISOString() || "" }))),
     remove: (client, resource) => client.send(new DeleteBucketCommand({ Bucket: resource.name })),
   },
   DynamoDB: {
     label: "DynamoDB", type: "Table", client: "DynamoDB",
-    create: (client, body) => client.send(new CreateTableCommand({ TableName: body.name, AttributeDefinitions: [{ AttributeName: "id", AttributeType: "S" }], KeySchema: [{ AttributeName: "id", KeyType: "HASH" }], BillingMode: "PAY_PER_REQUEST" })),
+    create: async (client, body) => {
+      if (!body.name) throw new Error("DynamoDB table name is required.");
+      await client.send(new CreateTableCommand({
+        TableName: body.name,
+        AttributeDefinitions: [{ AttributeName: "id", AttributeType: "S" }],
+        KeySchema: [{ AttributeName: "id", KeyType: "HASH" }],
+        BillingMode: "PAY_PER_REQUEST",
+      }));
+      await waitForDynamoTableActive(client, body.name);
+    },
     list: (client) => client.send(new ListTablesCommand({})).then((result) => (result.TableNames || []).map((name) => ({ name }))),
     remove: (client, resource) => client.send(new DeleteTableCommand({ TableName: resource.name })),
   },
